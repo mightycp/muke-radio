@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0218">
+  <meta name="description" content="Muke Radio — Argentine online radio with timeshift">
+  <title>Muke Radio</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icons/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./css/styles.css">
+</head>
+<body>
+  <div class="bg-grid" aria-hidden="true"></div>
+  <div class="bg-sun" aria-hidden="true"></div>
+  <div class="bg-cat" aria-hidden="true"></div>
+
+  <div class="app">
+    <header class="header">
+      <h1 class="logo"><span class="logo-muke">MUKE</span> <span class="logo-radio">RADIO</span></h1>
+    </header>
+
+    <main class="main">
+      <!-- Station list -->
+      <section class="stations-section" aria-label="Stations">
+        <div class="section-head">
+          <h2 class="section-title">Stations</h2>
+          <button id="add-station-btn" class="btn btn-ghost" type="button">+ Add</button>
+        </div>
+        <ul id="station-list" class="station-list"></ul>
+      </section>
+
+      <!-- Now playing / transport -->
+      <section class="player-section" aria-label="Player">
+        <div class="now-playing">
+          <div id="now-playing-name" class="now-playing-name">Select a station</div>
+          <div id="status-line" class="status-line" role="status">
+            <span id="status-text">Ready</span>
+            <button id="retry-btn" class="btn btn-ghost hidden" type="button">Retry</button>
+          </div>
+        </div>
+
+        <div class="transport">
+          <div id="eq" class="eq" aria-hidden="true">
+            <span></span><span></span><span></span><span></span><span></span>
+          </div>
+          <button id="play-btn" class="play-btn" type="button" aria-label="Play" disabled>
+            <svg class="icon-play" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M8 5v14l11-7z"/>
+            </svg>
+            <svg class="icon-pause hidden" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 5h4v14H6zM14 5h4v14h-4z"/>
+            </svg>
+          </button>
+          <div class="eq eq-mirror" aria-hidden="true">
+            <span></span><span></span><span></span><span></span><span></span>
+          </div>
+        </div>
+
+        <!-- Delay / timeshift -->
+        <div class="delay-panel">
+          <div class="delay-readout">
+            <button id="delay-minus" class="btn btn-step" type="button" aria-label="Add 0.5 seconds of delay" disabled>−0.5s</button>
+            <span id="delay-display" class="delay-display is-live"><span class="live-dot"></span> LIVE</span>
+            <button id="delay-plus" class="btn btn-step" type="button" aria-label="Remove 0.5 seconds of delay" disabled>+0.5s</button>
+          </div>
+          <input id="delay-slider" class="delay-slider" type="range" min="0" max="600" step="0.5" value="600"
+                 aria-label="Playback position, right edge is live" disabled>
+          <div class="delay-scale" aria-hidden="true"><span>−10:00</span><span>−5:00</span><span>LIVE</span></div>
+          <div class="delay-buttons">
+            <button class="btn btn-delay" type="button" data-delay="0.5" disabled>0.5s</button>
+            <button class="btn btn-delay" type="button" data-delay="1" disabled>1s</button>
+            <button class="btn btn-delay" type="button" data-delay="2" disabled>2s</button>
+            <button class="btn btn-delay" type="button" data-delay="5" disabled>5s</button>
+            <button class="btn btn-delay" type="button" data-delay="10" disabled>10s</button>
+            <button class="btn btn-delay" type="button" data-delay="30" disabled>30s</button>
+            <button class="btn btn-delay" type="button" data-delay="60" disabled>1m</button>
+            <button class="btn btn-delay" type="button" data-delay="120" disabled>2m</button>
+          </div>
+          <button id="go-live" class="btn btn-live" type="button" disabled>● GO LIVE</button>
+          <div id="delay-note" class="delay-note hidden">Delay unavailable for this station</div>
+        </div>
+
+        <!-- Volume -->
+        <div class="volume-row">
+          <svg class="vol-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4.03v8.05A4.5 4.5 0 0 0 16.5 12z"/>
+          </svg>
+          <input id="volume-slider" class="volume-slider" type="range" min="0" max="1" step="0.01" value="1"
+                 aria-label="Volume">
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">MUKE RADIO ▲ EST. 2026</footer>
+  </div>
+
+  <!-- Add / edit station modal -->
+  <dialog id="station-dialog" class="station-dialog">
+    <form id="station-form" method="dialog">
+      <h2 id="dialog-title" class="dialog-title">Add Station</h2>
+      <label class="field">
+        <span>Name</span>
+        <input id="station-name" type="text" required maxlength="40" placeholder="e.g. Radio Continental" autocomplete="off">
+      </label>
+      <label class="field">
+        <span>Stream URL</span>
+        <input id="station-url" type="url" required placeholder="https://…/stream.aac" autocomplete="off" inputmode="url">
+      </label>
+      <div class="dialog-actions">
+        <button type="button" id="dialog-cancel" class="btn btn-ghost">Cancel</button>
+        <button type="submit" id="dialog-save" class="btn btn-primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
