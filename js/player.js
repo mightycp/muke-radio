@@ -20,6 +20,18 @@ const MAX_BUFFER_S = 660;     // keep a bit more than the max delay buffered
 const LIVE_THRESHOLD_S = 0.4; // below this delay the readout shows "LIVE"
 const RAW_LIVE_OFFSET_S = 3;  // "live" position for continuous streams
 
+// Live-sync loop: converge playback to the stored target delay. Small errors
+// are corrected by nudging playbackRate (inaudible with preservesPitch);
+// large ones by a hard seek, but only into buffered data.
+const SYNC_INTERVAL_MS = 500;   // sync/UI tick period
+const SYNC_DEADBAND_S = 0.15;   // |error| below this → playbackRate 1.0
+const SYNC_HARD_SEEK_S = 2.5;   // |error| above this → hard seek to target
+const SYNC_RATE_UP = 1.05;      // catch-up rate when behind target
+const SYNC_RATE_DOWN = 0.95;    // fall-back rate when ahead of target
+const MIN_FORWARD_BUFFER_S = 2; // never speed up with less than this ahead
+// (must stay below RAW_LIVE_OFFSET_S or catch-up can never engage at the
+// live edge of raw streams, whose forward buffer hovers at the offset)
+
 // StreamTheWorld raw endpoints are browser-hostile; their HLS variant of the
 // same mount works, so rewrite pasted .aac/.mp3 URLs transparently.
 const STW_RAW =
@@ -121,11 +133,14 @@ export class Player {
 
     this.audio = new Audio();
     this.audio.preload = 'none';
+    this.audio.preservesPitch = true; // rate nudges must not shift pitch
 
     this.station = null;
     this.mode = 'timeshift';
     this.state = 'idle'; // idle | connecting | playing | paused | buffering | error
     this.liveOffsetS = RAW_LIVE_OFFSET_S;
+    this.targetDelayS = 0; // delay the sync loop converges playback toward
+    this.pendingLiveSnap = false;
     this.lastError = null;
 
     this.abortController = null;
@@ -136,7 +151,20 @@ export class Player {
     this.tickTimer = null;
     this.edgeAnchor = null; // {end, t} — newest buffered end + when it arrived
 
-    this.audio.addEventListener('playing', () => this.setState('playing'));
+    this.audio.addEventListener('playing', () => {
+      if (this.pendingLiveSnap && this.mode === 'timeshift') {
+        // First real playback of a session: snap to the live edge so decoder
+        // warm-up time doesn't become baked-in delay.
+        this.pendingLiveSnap = false;
+        this.goLive();
+      } else if (this.state === 'paused' && this.mode === 'timeshift') {
+        // Resuming from a deliberate pause adopts the accumulated delay as the
+        // new target (pause-becomes-timeshift). Stall recovery ('buffering' →
+        // 'playing') does not, so the sync loop can claw the drift back.
+        this.targetDelayS = Math.min(this.delay, this.maxAvailableDelay);
+      }
+      this.setState('playing');
+    });
     this.audio.addEventListener('pause', () => {
       if (this.state === 'playing' || this.state === 'buffering') this.setState('paused');
     });
@@ -205,23 +233,61 @@ export class Player {
     return Math.min(MAX_DELAY_S, Math.max(0, this.liveEdge - this.liveOffsetS - b.start));
   }
 
+  /** Seconds behind live the sync loop is holding playback at. */
+  get targetDelay() {
+    return this.mode === 'timeshift' ? this.targetDelayS : 0;
+  }
+
   setDelay(seconds) {
     if (this.mode !== 'timeshift') return;
     const b = this.buffered;
     if (!b) return;
-    const clamped = Math.min(Math.max(0, seconds), this.maxAvailableDelay);
-    const target = this.liveEdge - this.liveOffsetS - clamped;
+    this.targetDelayS = Math.min(Math.max(0, seconds), this.maxAvailableDelay);
+    // Immediate best-effort seek so the tap feels instant; the sync loop
+    // converges whatever the clamp couldn't reach (e.g. near the live edge).
+    const target = this.liveEdge - this.liveOffsetS - this.targetDelayS;
     // Never seek outside the actually-buffered range.
     this.audio.currentTime = Math.min(Math.max(b.start + 0.3, target), b.end - 0.1);
+    this.audio.playbackRate = 1;
     this.onTick();
   }
 
   addDelay(seconds) {
-    this.setDelay(this.delay + seconds);
+    // Step from the stored target, not the moving measured delay — otherwise
+    // read-then-set drift makes ±0.5s taps land off-grid or not at all.
+    this.setDelay(this.targetDelayS + seconds);
   }
 
   goLive() {
     this.setDelay(0);
+  }
+
+  /** Periodic live-sync: converge playback to targetDelayS. */
+  syncTick() {
+    if (this.mode !== 'timeshift' || this.state !== 'playing' || this.audio.seeking) return;
+    const b = this.buffered;
+    if (!b || !this.sourceBuffer) return;
+
+    // Keep the target reachable if trimming shrank the window.
+    this.targetDelayS = Math.min(this.targetDelayS, this.maxAvailableDelay);
+    const err = this.delay - this.targetDelayS; // >0: too far behind live
+
+    if (err > SYNC_HARD_SEEK_S) {
+      const pos = this.liveEdge - this.liveOffsetS - this.targetDelayS;
+      if (pos <= b.end - 1) { // only jump if the destination actually has data
+        this.audio.playbackRate = 1;
+        this.audio.currentTime = Math.max(b.start + 0.3, pos);
+        return;
+      }
+      // Destination not buffered yet (outage recovery) — fall through to nudge.
+    }
+    if (err > SYNC_DEADBAND_S && b.end - this.audio.currentTime > MIN_FORWARD_BUFFER_S) {
+      this.audio.playbackRate = SYNC_RATE_UP;
+    } else if (err < -SYNC_DEADBAND_S) {
+      this.audio.playbackRate = SYNC_RATE_DOWN;
+    } else {
+      this.audio.playbackRate = 1;
+    }
   }
 
   // ----- playback control -----
@@ -240,6 +306,7 @@ export class Player {
     this.stop();
     this.station = station;
     this.lastError = null;
+    this.pendingLiveSnap = true;
     this.setState('connecting');
     this.startTicker();
     try {
@@ -280,6 +347,9 @@ export class Player {
     this.edgeAnchor = null;
     this.mode = 'timeshift';
     this.liveOffsetS = RAW_LIVE_OFFSET_S;
+    this.targetDelayS = 0;
+    this.pendingLiveSnap = false;
+    this.audio.playbackRate = 1;
     this.state = 'idle';
   }
 
@@ -342,11 +412,18 @@ export class Player {
     this.liveOffsetS = RAW_LIVE_OFFSET_S;
 
     const reader = resp.body.getReader();
+    let firstChunk = true;
     for (;;) {
       const { done, value } = await reader.read();
       if (done) throw new Error('stream-ended');
       if (signal.aborted) throw abortError();
       await this.appendChunk(value, signal);
+      if (firstChunk && this.buffered) {
+        // Servers burst a few seconds on connect; start at the live position
+        // instead of the start of the burst (same as the HLS first batch).
+        this.goLive();
+        firstChunk = false;
+      }
     }
   }
 
@@ -473,11 +550,16 @@ export class Player {
       // wall-clock extrapolation. Re-anchoring on every append would make the
       // edge (and the delay readout) inherit segment-arrival jitter of ±half
       // a segment, which is very visible at 0.5s delay granularity.
+      // Exception: if the extrapolation ran more than liveOffsetS ahead of the
+      // real data (network outage; sequence mode compresses the gap), snap the
+      // anchor back down — otherwise liveEdge stays inflated forever.
       const now = performance.now();
       const extrapolated = this.edgeAnchor
         ? this.edgeAnchor.end + (now - this.edgeAnchor.t) / 1000
         : 0;
-      if (b.end > extrapolated) this.edgeAnchor = { end: b.end, t: now };
+      if (b.end > extrapolated || extrapolated - b.end > this.liveOffsetS) {
+        this.edgeAnchor = { end: b.end, t: now };
+      }
     }
     await this.trimBuffer(signal, false);
   }
@@ -514,6 +596,7 @@ export class Player {
     }
     this.mediaSource = null;
     this.sourceBuffer = null;
+    this.audio.playbackRate = 1;
     this.mode = 'live';
     this.onModeChange('live');
     this.setState('connecting');
@@ -523,11 +606,14 @@ export class Player {
     });
   }
 
-  // ----- UI tick while paused (live edge keeps growing) -----
+  // ----- sync loop + UI tick (also runs while paused: edge keeps growing) -----
 
   startTicker() {
     this.stopTicker();
-    this.tickTimer = setInterval(() => this.onTick(), 1000);
+    this.tickTimer = setInterval(() => {
+      this.syncTick();
+      this.onTick();
+    }, SYNC_INTERVAL_MS);
   }
 
   stopTicker() {

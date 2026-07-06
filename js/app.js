@@ -96,9 +96,12 @@ function updateDelayUI() {
   const controlsEnabled = active;
   const maxDelay = Math.min(MAX_DELAY_S, player.maxAvailableDelay);
   delaySlider.disabled = !controlsEnabled;
-  goLiveBtn.disabled = !controlsEnabled || player.isLive;
-  delayMinusBtn.disabled = !controlsEnabled || delay >= maxDelay - 0.5;
-  delayPlusBtn.disabled = !controlsEnabled || player.isLive;
+  // Gate the step buttons on the stored target, not the measured delay — the
+  // measurement wobbles with segment arrival and would flicker the buttons.
+  // GO LIVE stays enabled while drifted so it doubles as a manual resync.
+  goLiveBtn.disabled = !controlsEnabled || (player.targetDelay === 0 && player.isLive);
+  delayMinusBtn.disabled = !controlsEnabled || player.targetDelay > maxDelay - 0.5;
+  delayPlusBtn.disabled = !controlsEnabled || player.targetDelay <= 0;
   for (const btn of presetBtns) {
     btn.disabled = !controlsEnabled || Number(btn.dataset.delay) > maxDelay;
   }
@@ -111,7 +114,9 @@ function updateModeUI(mode) {
 // ----- station list -----
 
 const stationUI = createStationUI({
-  listEl: $('station-list'),
+  selectEl: $('station-select'),
+  editBtn: $('edit-station-btn'),
+  deleteBtn: $('delete-station-btn'),
   dialogEl: $('station-dialog'),
   addBtn: $('add-station-btn'),
   getState: () => state,

@@ -8,6 +8,7 @@ Usage: start `python -m http.server 8765` in the repo root, then
 """
 
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -20,6 +21,11 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 PORT = 9333
 APP = "http://localhost:8765/"
+PROFILE = r"C:\Users\cesar\AppData\Local\Temp\muke-cdp-profile"
+
+# The app shell is served cache-first by its service worker; a reused profile
+# would keep testing stale JS forever. Always start clean.
+shutil.rmtree(PROFILE, ignore_errors=True)
 
 proc = subprocess.Popen(
     [
@@ -30,7 +36,7 @@ proc = subprocess.Popen(
         "--autoplay-policy=no-user-gesture-required",
         f"--remote-debugging-port={PORT}",
         "--remote-allow-origins=*",
-        "--user-data-dir=" + r"C:\Users\cesar\AppData\Local\Temp\muke-cdp-profile",
+        "--user-data-dir=" + PROFILE,
         "about:blank",
     ],
     stdout=subprocess.DEVNULL,
@@ -86,11 +92,24 @@ try:
         suffix = f" ({detail})" if detail else ""
         print(f"{'PASS' if ok else 'FAIL'}: {name}{suffix}")
 
-    # 1. App booted, stations seeded, nothing auto-playing
-    n_stations = js("document.querySelectorAll('.station-card').length")
-    check("two seeded stations rendered", n_stations == 2, f"got {n_stations}")
+    # 1. App booted, stations seeded in the dropdown, nothing auto-playing
+    n_stations = js("document.querySelectorAll('#station-select option').length")
+    check("two seeded stations in dropdown", n_stations == 2, f"got {n_stations}")
     status = js("document.getElementById('status-text').textContent")
     check("no autoplay (status is Ready)", status == "Ready", f"got '{status}'")
+
+    # 1b. Dropdown selection switches the station (while idle)
+    js("{ const s = document.getElementById('station-select');"
+       "s.selectedIndex = 1; s.dispatchEvent(new Event('change')); }")
+    name = js("document.getElementById('now-playing-name').textContent")
+    second = js("document.querySelectorAll('#station-select option')[1].textContent")
+    check("dropdown switch updates now-playing", name == second, f"name='{name}'")
+    stored_id = js("JSON.parse(localStorage.getItem('muke-radio:v1')).lastStationId")
+    sel_id = js("document.getElementById('station-select').value")
+    check("dropdown switch persisted", stored_id == sel_id, f"stored={stored_id}")
+    # Switch back to the first station for the playback tests.
+    js("{ const s = document.getElementById('station-select');"
+       "s.selectedIndex = 0; s.dispatchEvent(new Event('change')); }")
 
     # 2. Press play, wait for live audio
     js("document.getElementById('play-btn').click()")
@@ -125,6 +144,32 @@ try:
     time.sleep(2)
     delay_text = js("document.getElementById('delay-display').textContent")
     check("go live returns to LIVE", "LIVE" in delay_text, delay_text)
+
+    # 5b. ±0.5s precision: each tap must step the target by exactly 0.5,
+    # including the first tap from LIVE (previously dead near the edge).
+    for _ in range(3):
+        js("document.getElementById('delay-minus').click()")
+    target = js("window.__player.targetDelay")
+    check("three −0.5s taps → target 1.5", target == 1.5, f"target={target}")
+    time.sleep(2)
+    delay = js("window.__player.delay")
+    check("measured delay converges on 1.5", 1.0 <= delay <= 2.0, f"delay={delay:.2f}")
+    for _ in range(3):
+        js("document.getElementById('delay-plus').click()")
+    target = js("window.__player.targetDelay")
+    check("three +0.5s taps → back to target 0", target == 0, f"target={target}")
+    time.sleep(1)
+    plus_disabled = js("document.getElementById('delay-plus').disabled")
+    check("+0.5s disabled at target 0", plus_disabled is True, str(plus_disabled))
+
+    # 5c. Drift resync: yank the playhead 6s back (simulates a stall) and
+    # confirm the sync loop pulls playback back to the live target.
+    js("window.__player.audio.currentTime -= 6")
+    time.sleep(4)
+    delay = js("window.__player.delay")
+    check("sync loop recovers 6s drift", delay < 1.0, f"delay={delay:.2f}")
+    rate = js("window.__player.audio.playbackRate")
+    check("playbackRate settles at 1.0", rate == 1, f"rate={rate}")
 
     # 6. Pause keeps state, resume works (pause = timeshift). Pause must exceed
     # the LIVE display threshold (0.4s) for the delayed readout to register.

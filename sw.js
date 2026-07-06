@@ -1,7 +1,7 @@
 // Muke Radio service worker — cache-first app shell, network-only for everything
 // else (radio streams must never be cached or intercepted).
 
-const CACHE = 'muke-radio-shell-v3';
+const CACHE = 'muke-radio-shell-v4';
 
 const SHELL = [
   './',
